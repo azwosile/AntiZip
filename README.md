@@ -1,3 +1,56 @@
+# AntiZip · 反熵包
+
+> **致谢与上游声明（Apache License 2.0）**
+> 本项目 **AntiZip（反熵包）** 基于 [**Henglie/Evihcra（不压缩包）**](https://github.com/Henglie/Evihcra)（原作者：**恒烈 / Henglie / EternalBlaze**，[Apache License 2.0](LICENSE)）衍生开发。
+> 衷心感谢原作者恒烈开创的“**不填充无效数据、每块必含原始字节、通用解压软件正常还原**”这一极富创意的理念与高质量 C++ 工程架构，以及原仓库的各位贡献者（包括 macOS GUI 贡献者 [@mitian233](https://github.com/mitian233) 与 PR #3 贡献者 `ieuze` 等）。本仓库完整保留原项目 `LICENSE` 与 [`NOTICE`](NOTICE) 声明，并在其基础上进行反向压缩算法扩展，不代表原作者立场或官方背书。
+
+---
+
+## 🚀 AntiZip 相对上游 Evihcra 的核心新增与实测对比
+
+在严格遵守“**零填充垃圾数据、每块含真实原始字节、100% 通用解压器可无损还原**”的前提下，AntiZip 在原版基础上拓展了**多流协议拼接**、**哈夫曼差分变差极值化**、以及**不依赖碎块与等长映射的现代压缩机制反向对抗**四大方向：
+
+- **支持格式（8 → 13 种）**：在原版 `zip / 7z / gzip / zlib / xz / tar.gz / tar.xz / tar.zlib` 基础上，新增 **`bz2 / tar.bz2 / br / tar.br / lzma`**。
+- **支持编码器（2 → 7 种）**：在原版 `deflate / lzma2` 基础上，新增 **`bzip2`**（六表全激活、零闲置表，支持 `bz2 / tar.bz2 / zip Method 12 / 7z`）、**`brotli`**（单 Meta-Block 反向块类型切换，零碎块）、**`anti-huffman`**（单块词频反转）、**`anti-lz77`**（单块固定哈夫曼最远 3 字节匹配）、**`lzma-anti-lz77`**（单块 LZMA 最远 2 字节匹配 + 上下文错配 `lc=0, lp=4, pb=4`）。
+- **既有格式增强**：`gzip --maximize` 升级为 RFC 1952 多成员拼接（**28,950% → 30,800%**）；`xz --maximize` 升级为纯净单过滤器多流拼接（**6,200% → 9,200%**，且彻底解除 16 GiB Index 块数上限）；原有 `--target 300` 等低目标模式与上游保持逐字节兼容。
+
+### 同台实测对比（真实 55,078 B `.ipynb` 文件，全部经独立解压器 SHA-256 校验通过）
+
+| 格式 / 模式 | 上游 `Henglie/Evihcra` | **AntiZip** | 提升 / 说明 |
+|---|---:|---:|---|
+| `zip (deflate) --target 300` | 165,233 B（300.00%） | 165,233 B（300.00%） | 1.00×（逐字节兼容） |
+| `zip (deflate) --maximize` | 15,945,207 B（28,950.23%） | 15,945,207 B（28,950.23%） | 1.00×（RFC 1951 理论上界） |
+| **`gzip --maximize`** | 15,945,099 B（28,950.03%） | **16,964,024 B（30,800.00%）** | **1.06×**（RFC 1952 多成员） |
+| **`xz --maximize`** | 3,414,868 B（6,200.06%） | **5,067,176 B（9,200.00%）** | **1.48×**（纯净单过滤器多流，无 Index 上限） |
+| **`bz2 --maximize`** | 不支持 | **286,075,132 B（519,400.00%）** | **较上游最高 17.94×**（六表全激活多流） |
+| **`zip --codec bzip2 --maximize`** | 不支持 | **285,276,641 B（517,950.25%）** | **较上游 ZIP 最高 17.89×**（Method 12） |
+| **`br`（单块反向 Brotli）** | 不支持 | **323,754 B（587.81%）** | 零碎块、零等长映射、仅 1 棵字面量树 |
+| **`zip --codec anti-huffman`** | 不支持 | **103,564 B（188.03%）** | 单块数据自适应词频反转 |
+| **`zip --codec anti-lz77`** | 不支持 | **55,791 B（101.29%）** | 单块固定哈夫曼反滑动窗口（零自定义码表） |
+
+### 新增命令行示例
+
+```powershell
+# BZIP2 六表全激活多流极限（519,400%）
+.\Evihcra.exe create "data.bin" -o "max.bz2" --maximize
+
+# ZIP Method 12 (BZIP2) 极限（517,950%）
+.\Evihcra.exe create "data.bin" -o "max_bzip2.zip" --codec bzip2 --maximize
+
+# 单块零碎块反向 Brotli（~588%，支持 .br 与 .tar.br）
+.\Evihcra.exe create "data.bin" -o "reverse.br"
+.\Evihcra.exe create "目录" -o "reverse.tar.br"
+
+# 单块非等长对抗编码（反 LZ77 / 词频反转 / 单块 LZMA）
+.\Evihcra.exe create "data.bin" -o "anti_lz77.zip" --codec anti-lz77
+.\Evihcra.exe create "data.bin" -o "anti_huff.zip" --codec anti-huffman
+.\Evihcra.exe create "data.bin" -o "anti_lz77.lzma" --format lzma
+```
+
+---
+
+## 📖 原上游项目介绍（Evihcra / 不压缩包）
+
 <p align="center"><b>简体中文</b> · <a href="README_JA.md">日本語</a> · <a href="README_KO.md">한국어</a> · <a href="README_EN.md">English</a> · <a href="README_FR.md">Français</a> · <a href="README_RU.md">Русский</a> · <a href="README_AR.md">العربية</a> · <a href="README_TR.md">Türkçe</a></p>
 
 <p align="center"><img src="docs/images/icon.png" width="112" height="112" alt="不压缩包图标" /></p>

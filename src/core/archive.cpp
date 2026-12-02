@@ -1,3 +1,4 @@
+// Modified in AntiZip (2026, azwosile) — derivative of Henglie/Evihcra (Apache-2.0).
 #include "stream.hpp"
 #include <cmath>
 #include <iomanip>
@@ -26,8 +27,51 @@ bool is_xz(const Options &o) {
 bool is_gzip(const Options &o) {
     return o.format == "gzip" || o.format == "tar.gz";
 }
+bool is_bz2(const Options &o) {
+    return o.format == "bz2" || o.format == "tar.bz2";
+}
+bool is_lzma_alone(const Options &o) {
+    return o.format == "lzma";
+}
+bool is_brotli(const Options &o) {
+    return o.format == "br" || o.format == "tar.br";
+}
+bool is_adaptive(const Options &o) {
+    return is_lzma_alone(o) || is_brotli(o) || o.codec == "anti-lz77" ||
+           o.codec == "anti-huffman" || o.codec == "lzma-anti-lz77" || o.codec == "brotli";
+}
 bool use_lzma(const Options &o) {
     return is_xz(o) || (is_seven(o) && o.codec == "lzma2");
+}
+bool use_bzip2(const Options &o) {
+    return is_bz2(o) || ((is_zip(o) || is_seven(o)) && o.codec == "bzip2");
+}
+Bytes read_all_source(Source &source, std::uint64_t size, const Control &control, Checksums *sums = nullptr) {
+    Bytes out;
+    out.resize(static_cast<std::size_t>(size));
+    std::size_t done = 0;
+    while (done < out.size()) {
+        control.check();
+        auto got = source.read(out.data() + done, out.size() - done);
+        if (!got)
+            throw Error("source_changed");
+        if (sums)
+            sums->update(out.data() + done, got);
+        done += got;
+    }
+    std::uint8_t extra;
+    if (source.read(&extra, 1))
+        throw Error("source_changed");
+    return out;
+}
+Bytes encode_adaptive_bytes(const Bytes &raw, const Options &o, const Control &control) {
+    if (is_brotli(o) || o.codec == "brotli")
+        return encode_brotli_reverse(raw, control);
+    if (is_lzma_alone(o) || o.codec == "lzma-anti-lz77")
+        return encode_lzma_anti_lz77(raw, control);
+    if (o.codec == "anti-lz77")
+        return encode_deflate_anti_lz77(raw, control);
+    return encode_deflate_anti_huffman(raw, control);
 }
 std::uint64_t crypt_size(std::uint64_t n, const Options &o, bool directory = false) {
     if (o.encryption == "none" || directory)
@@ -37,13 +81,24 @@ std::uint64_t crypt_size(std::uint64_t n, const Options &o, bool directory = fal
     return add64(n, o.encryption == "aes256" ? 28 : 12);
 }
 void validate(const Options &o) {
-    const std::set<std::string> formats{"zip", "7z",     "gzip",   "zlib",
-                                        "xz",  "tar.gz", "tar.xz", "tar.zlib", "docx", "xlsx", "pptx"};
+    const std::set<std::string> formats{"zip",    "7z",      "gzip",     "zlib", "xz",
+                                        "bz2",    "lzma",    "tar.gz",   "tar.xz",
+                                        "tar.zlib", "tar.bz2", "br", "tar.br", "docx",   "xlsx", "pptx"};
     if (!formats.count(o.format))
         throw Error("format", o.format);
-    if (o.codec != "deflate" && o.codec != "lzma2")
+    if (o.codec != "deflate" && o.codec != "lzma2" && o.codec != "bzip2" &&
+        o.codec != "anti-lz77" && o.codec != "anti-huffman" && o.codec != "lzma-anti-lz77" && o.codec != "brotli")
         throw Error("codec");
     if (o.codec == "lzma2" && !is_seven(o) && !is_xz(o))
+        throw Error("codec");
+    if (o.codec == "bzip2" && !is_seven(o) && !is_bz2(o) && o.format != "zip")
+        throw Error("codec");
+    if ((o.codec == "anti-lz77" || o.codec == "anti-huffman") &&
+        (is_xz(o) || is_bz2(o) || is_lzma_alone(o) || is_brotli(o)))
+        throw Error("codec");
+    if (o.codec == "lzma-anti-lz77" && !is_lzma_alone(o))
+        throw Error("codec");
+    if (o.codec == "brotli" && !is_brotli(o))
         throw Error("codec");
     if (o.encryption != "none" && o.encryption != "aes256" && o.encryption != "zipcrypto")
         throw Error("encryption");
@@ -198,7 +253,8 @@ Bytes seven_header(const Plan &p, const Options &o, const std::vector<std::uint3
             if (encrypted)
                 append(folders,
                        coder({6, 0xf1, 7, 1}, properties.empty() ? Bytes(26, 0) : properties[i]));
-            append(folders, coder(use_lzma(o) ? Bytes{0x21} : Bytes{4, 1, 8},
+            append(folders, coder(use_lzma(o) ? Bytes{0x21}
+                                              : (use_bzip2(o) ? Bytes{4, 2, 2} : Bytes{4, 1, 8}),
                                   use_lzma(o) ? Bytes{8} : Bytes{}));
             if (encrypted) {
                 su(folders, 1);
@@ -281,7 +337,7 @@ ZipEntry zip_entry(const Member &m, const EncodingPlan &plan, const Options &o,
     ZipEntry e;
     e.coded = crypt_size(plan.packed_size, o, m.directory);
     e.offset = offset;
-    e.method = m.size ? 8 : 0;
+    e.method = m.size ? (use_bzip2(o) ? 12 : 8) : 0;
     e.encrypted = !m.directory && o.encryption != "none";
     e.aes = e.encrypted && o.encryption == "aes256";
     e.flags |= e.encrypted ? 1 : 0;
@@ -301,7 +357,7 @@ ZipEntry zip_entry(const Member &m, const EncodingPlan &plan, const Options &o,
     if (e.large_offset)
         le(fields, offset, 8);
     zip64_extra(e.central_extra, fields);
-    e.version = e.large_sizes || e.large_offset ? 45 : 20;
+    e.version = use_bzip2(o) && m.size ? 46 : (e.large_sizes || e.large_offset ? 45 : 20);
     if (e.aes) {
         auto extra = aes_extra(e.method);
         append(e.local_extra, extra);
@@ -468,7 +524,13 @@ std::uint64_t size_of(const Plan &p, const Options &o) {
     }
     if (is_xz(o))
         return xz_size(p.stream_size, p.streams[0]);
-    return add64(p.streams[0].packed_size, is_gzip(o) ? 18 : 6);
+    if (is_bz2(o))
+        return bzip2_size(p.stream_size, p.streams[0]);
+    if (is_lzma_alone(o) || is_brotli(o))
+        return p.streams[0].packed_size;
+    if (is_gzip(o))
+        return gzip_size(p.stream_size, p.streams[0]);
+    return add64(p.streams[0].packed_size, 6);
 }
 std::uint64_t raw_size(const Plan &p) {
     std::uint64_t size = 0;
@@ -478,6 +540,17 @@ std::uint64_t raw_size(const Plan &p) {
 }
 Checksums encode(Source &source, std::uint64_t size, const EncodingPlan &plan, Sink &output,
                  const Options &o, const Control &control) {
+    if (is_adaptive(o)) {
+        Checksums sums;
+        auto raw = read_all_source(source, size, control, &sums);
+        auto packed = encode_adaptive_bytes(raw, o, control);
+        if (packed.size() != plan.packed_size)
+            throw Error("internal");
+        output.bytes(packed);
+        return sums;
+    }
+    if (use_bzip2(o))
+        return stream_bzip2(source, size, plan, output, control);
     return use_lzma(o) ? stream_lzma2(source, size, plan, output, control)
                        : stream_deflate(source, size, plan, output, control);
 }
@@ -527,7 +600,7 @@ void make_zip(AtomicOutput &output, const Plan &p, const Options &o, const Contr
                                  if (control.progress)
                                      control.progress(add64(done, read), p.stream_size);
                              }};
-            sums = m.size ? stream_deflate(*source, m.size, p.streams[i], *target, progress)
+            sums = m.size ? encode(*source, m.size, p.streams[i], *target, o, progress)
                           : stream_copy(*source, 0, *target, progress);
             if (encrypted)
                 encrypted->finish();
@@ -664,21 +737,35 @@ void make_wrapper(AtomicOutput &output, const Plan &p, const Options &o, const C
         stream_xz(*source, p.stream_size, p.streams[0], output, control);
         return;
     }
-    if (is_gzip(o))
-        output.bytes({31, 139, 8, 0, 0, 0, 0, 0, 0, 255});
-    else
-        output.bytes({0x78, 1});
+    if (is_bz2(o)) {
+        stream_bzip2(*source, p.stream_size, p.streams[0], output, control);
+        return;
+    }
+    if (is_lzma_alone(o) || is_brotli(o)) {
+        encode(*source, p.stream_size, p.streams[0], output, o, control);
+        return;
+    }
+    if (is_gzip(o)) {
+        if (is_adaptive(o)) {
+            output.bytes({31, 139, 8, 0, 0, 0, 0, 0, 0, 255});
+            auto sums = encode(*source, p.stream_size, p.streams[0], output, o, control);
+            Bytes tail;
+            le(tail, sums.crc32(), 4);
+            le(tail, p.stream_size & 0xffffffffu, 4);
+            output.bytes(tail);
+            return;
+        }
+        stream_gzip(*source, p.stream_size, p.streams[0], output, control);
+        return;
+    }
+    output.bytes({0x78, 1});
     auto raw_start = output.position();
     auto sums = encode(*source, p.stream_size, p.streams[0], output, o, control);
     auto raw = output.position() - raw_start;
     if (raw != p.streams[0].packed_size)
         throw Error("internal");
     Bytes tail;
-    if (is_gzip(o)) {
-        le(tail, sums.crc32(), 4);
-        le(tail, p.stream_size & 0xffffffffu, 4);
-    } else
-        be32(tail, sums.adler32());
+    be32(tail, sums.adler32());
     output.bytes(tail);
 }
 } // namespace
@@ -717,8 +804,43 @@ Plan plan_archive(const Options &o, const Control &control) {
     // Fat DEFLATE headers and LZMA-coded chunks only once the 0.1.1 templates
     // cannot reach the target for the whole archive, so in-reach targets keep
     // their earlier output byte for byte (xz stages its own search).
+    if (is_adaptive(o)) {
+        if (is_zip(o) || is_seven(o)) {
+            for (std::size_t i = 0; i < p.members.size(); ++i) {
+                control.check();
+                if (!p.members[i].size)
+                    continue;
+                auto src = member_source(p.members[i], control);
+                auto raw = read_all_source(*src, p.members[i].size, control);
+                auto packed = encode_adaptive_bytes(raw, o, control);
+                p.streams[i] = {15, 1, packed.size(), 0, 0, 1, 0};
+            }
+        } else {
+            std::unique_ptr<Source> src;
+            if (p.uses_tar)
+                src = std::make_unique<TarSource>(p, control);
+            else
+                src = std::make_unique<FileSource>(p.members[0], control);
+            auto raw = read_all_source(*src, p.stream_size, control);
+            auto packed = encode_adaptive_bytes(raw, o, control);
+            p.streams[0] = {15, 1, packed.size(), 0, 0, 1, 0};
+        }
+        p.archive_size = size_of(p, o);
+        if (p.archive_size > static_cast<std::uint64_t>(INT64_MAX))
+            throw Error("size_overflow");
+        if (o.max_output && p.archive_size > o.max_output)
+            throw Error("output_budget");
+        if (is_zip(o))
+            p.uses_zip64 = zip_layout(p, o).large;
+        if (p.source_size) {
+            p.ratio = static_cast<double>(p.archive_size) * 100 / p.source_size;
+            p.error = p.ratio - o.target;
+        }
+        control.check();
+        return p;
+    }
     bool wide = o.maximize;
-    if (!o.maximize && !o.pure && !is_xz(o)) {
+    if (!o.maximize && !o.pure && !is_xz(o) && !use_bzip2(o)) {
         try {
             for (std::size_t i = 0; i < p.streams.size(); ++i) {
                 auto n = is_zip(o) || is_seven(o) ? p.members[i].size : p.stream_size;
@@ -741,9 +863,10 @@ Plan plan_archive(const Options &o, const Control &control) {
     std::uint64_t last_size = UINT64_MAX;
     for (int pass = 0; pass < 8; ++pass) {
         control.check();
-        // xz planning sizes its own container (Block count and checks vary).
+        // xz, gzip (multi-member) and bz2 size their own framing directly.
+        bool self_sized = is_xz(o) || is_gzip(o) || is_bz2(o);
         auto available =
-            is_xz(o) ? desired : desired - static_cast<double>(size_of(p, o) - raw_size(p));
+            self_sized ? desired : desired - static_cast<double>(size_of(p, o) - raw_size(p));
         for (std::size_t i = 0; i < p.streams.size(); ++i) {
             control.check();
             auto n = is_zip(o) || is_seven(o) ? p.members[i].size : p.stream_size;
@@ -753,10 +876,18 @@ Plan plan_archive(const Options &o, const Control &control) {
                 (is_zip(o) || is_seven(o))
                     ? (p.stream_size ? available * (static_cast<double>(n) / p.stream_size) : 0)
                     : available;
-            p.streams[i] = is_xz(o) ? plan_xz(n, available, o.max_blocks, o.maximize, o.pure)
-                           : use_lzma(o)
-                               ? plan_lzma2(n, share, o.max_blocks, o.maximize, o.pure, wide)
-                               : plan_deflate(n, share, o.max_blocks, o.maximize, o.pure, wide);
+            if (is_xz(o))
+                p.streams[i] = plan_xz(n, available, o.max_blocks, o.maximize, o.pure);
+            else if (is_bz2(o))
+                p.streams[i] = plan_bzip2(n, available, o.max_blocks, o.maximize, o.pure, true);
+            else if (is_gzip(o))
+                p.streams[i] = plan_gzip(n, available, o.max_blocks, o.maximize, o.pure, wide);
+            else if (use_bzip2(o))
+                p.streams[i] = plan_bzip2(n, share, o.max_blocks, o.maximize, o.pure, false);
+            else if (use_lzma(o))
+                p.streams[i] = plan_lzma2(n, share, o.max_blocks, o.maximize, o.pure, wide);
+            else
+                p.streams[i] = plan_deflate(n, share, o.max_blocks, o.maximize, o.pure, wide);
         }
         auto size = size_of(p, o);
         auto error = std::abs(static_cast<long double>(size) - desired);
@@ -797,9 +928,11 @@ Plan plan_archive(const Options &o, const Control &control) {
                 auto previous = p.streams[i];
                 double wanted = static_cast<double>(previous.packed_size) +
                                 desired - static_cast<double>(p.archive_size);
-                p.streams[i] = use_lzma(o)
-                                   ? plan_lzma2(n, wanted, o.max_blocks, false, false, wide)
-                                   : plan_deflate(n, wanted, o.max_blocks, false, false, wide);
+                p.streams[i] = use_bzip2(o)
+                                   ? plan_bzip2(n, wanted, o.max_blocks, false, false, false)
+                                   : (use_lzma(o)
+                                          ? plan_lzma2(n, wanted, o.max_blocks, false, false, wide)
+                                          : plan_deflate(n, wanted, o.max_blocks, false, false, wide));
                 auto size = size_of(p, o);
                 auto error = std::abs(static_cast<long double>(size) - desired);
                 if (error < best_error) {
@@ -893,7 +1026,8 @@ std::string plan_json(const Plan &p, const Options &o, bool written) {
         auto &e = p.streams[i];
         out << "{\"literal_bits\":" << e.width << ",\"blocks\":" << e.blocks
             << ",\"packed_bytes\":" << e.packed_size << ",\"lower_width_blocks\":" << e.lower_blocks
-            << ",\"fat_blocks\":" << e.fat_blocks << ",\"xz_blocks\":" << e.xz_blocks << '}';
+            << ",\"fat_blocks\":" << e.fat_blocks << ",\"xz_blocks\":" << e.xz_blocks
+            << ",\"extra_streams\":" << e.extra_streams << '}';
     }
     out << "]}";
     return out.str();

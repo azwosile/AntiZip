@@ -1,3 +1,4 @@
+// Modified in AntiZip (2026, azwosile) — derivative of Henglie/Evihcra (Apache-2.0).
 #pragma once
 #include "internal.hpp"
 #include <array>
@@ -80,9 +81,13 @@ class BufferedSink final : public Sink {
 Checksums stream_copy(Source &, std::uint64_t size, Sink &, const Control &);
 Checksums stream_deflate(Source &, std::uint64_t size, const EncodingPlan &, Sink &,
                          const Control &);
+// A complete .gz file (single-member or RFC 1952 concatenated multi-member).
+Checksums stream_gzip(Source &, std::uint64_t size, const EncodingPlan &, Sink &, const Control &);
 Checksums stream_lzma2(Source &, std::uint64_t size, const EncodingPlan &, Sink &, const Control &);
-// A complete .xz file: stream header, Blocks, Index and footer.
+// A complete .xz file: single-stream or concatenated 4-filter multi-stream.
 Checksums stream_xz(Source &, std::uint64_t size, const EncodingPlan &, Sink &, const Control &);
+// A complete .bz2 stream (single-stream for ZIP/7z/bz2 or concatenated multi-stream for bz2).
+Checksums stream_bzip2(Source &, std::uint64_t size, const EncodingPlan &, Sink &, const Control &);
 std::unique_ptr<Sink> zip_encrypt_sink(Sink &, const std::string &password,
                                        const std::string &method, std::uint32_t crc,
                                        const Control &);

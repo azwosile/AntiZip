@@ -1,3 +1,4 @@
+// Modified in AntiZip (2026, azwosile) — derivative of Henglie/Evihcra (Apache-2.0).
 #include "evihcra/core.hpp"
 #include <cmath>
 #include <iostream>
@@ -43,10 +44,36 @@ int main() {
                           .size() == 13,
                   "LZMA chunk size is independent of the byte");
         auto x = plan_xz(4096, 0, 4096, true, false);
-        check(x.xz_blocks == 4096 && x.fat_blocks == 4096 && xz_size(4096, x) == 4096 * 62 + 32,
-              "xz maximum: one SHA-256 Block per byte");
+        check(x.xz_blocks == 4096 && x.fat_blocks == 4096 && x.extra_streams == 4096 &&
+                  xz_size(4096, x) == 4096 * 92,
+              "xz maximum: one 92-B pure LZMA2 SHA-256 Stream per byte");
         auto xz = encode_xz(Bytes(4096, 3), x);
-        check(xz.size() == xz_size(4096, x) && xz[7] == 0x0a, "xz maximum encodes with SHA-256");
+        check(xz.size() == xz_size(4096, x) && xz[7] == 0x0a, "xz maximum encodes with 4-filter SHA-256");
+        for (double want : {4096.0 * 75, 4096.0 * 88})
+            check(std::abs(static_cast<double>(xz_size(4096, plan_xz(4096, want, 0, false, false))) -
+                           want) <= 60,
+                  "xz multi-stream targets land close between 6200% and 11200%");
+        // Multi-member GZIP (308 B/B = 30,800%)
+        auto gz_max = plan_gzip(256, 0, 0, true, false);
+        check(gz_max.extra_streams == 256 && gzip_size(256, gz_max) == 256 * 308,
+              "gzip maximum: 308 B/B concatenated members");
+        check(encode_gzip(Bytes(256, 0x5a), gz_max).size() == 256 * 308, "gzip maximum encodes");
+        // BZIP2 anti-compression (517,787.5% single-stream, 519,200% multi-stream)
+        auto bz_single = plan_bzip2(16, 0, 0, true, false, false);
+        check(bz_single.extra_streams == 0 && bz_single.fat_blocks == 16 &&
+                  encode_bzip2(Bytes(16, 0xab), bz_single).size() == bz_single.packed_size &&
+                  bz_single.packed_size > 16 * 5175,
+              "bzip2 single-stream maximum exceeds 5177 B/B");
+        auto bz_multi = plan_bzip2(16, 0, 0, true, false, true);
+        check(bz_multi.extra_streams == 16 && bz_multi.packed_size == 16 * 5194 &&
+                  encode_bzip2(Bytes(16, 0xcd), bz_multi).size() == 16 * 5194,
+              "bzip2 multi-stream maximum hits 5194 B/B");
+        for (unsigned v = 0; v < 256; ++v)
+            check(encode_bzip2({static_cast<std::uint8_t>(v)}, plan_bzip2(1, 0, 0, true, false, true))
+                          .size() == 5194,
+                  "bzip2 size is strictly independent of input byte value");
+        check(encode_bzip2({}, plan_bzip2(0, 0, 0, false, false, true)).size() == 14,
+              "Empty BZIP2 stream is 14 bytes");
         auto single = plan_xz(4096, 4096 * 2, 4096, false, false);
         check(single.xz_blocks == 1 && !single.fat_blocks &&
                   encode_xz(Bytes(4096, 1), single)[7] == 1,
@@ -67,21 +94,20 @@ int main() {
         auto large_xz = plan_xz(large, 0, 0, true, false);
         check(large_xz.xz_blocks == large && xz_size(large, large_xz) > 62 * large,
               "xz large-file planning has no input cap");
-        // The xz Index is limited to 16 GiB (32-bit Backward Size): past about
-        // 8.6e9 Blocks the planner stops adding Blocks instead of wrapping.
+        // Multi-stream XZ eliminates the 16 GiB single-stream Index limit!
         auto huge = 1ull << 33;
-        auto capped = plan_xz(huge, 0, 0, true, false);
-        check(capped.xz_blocks < huge && xz_size(huge, capped) > 61 * huge,
-              "xz Block count respects the Index limit");
-        auto wrapped = capped;
-        wrapped.xz_blocks = huge;
+        auto uncap = plan_xz(huge, 0, 0, true, false);
+        check(uncap.extra_streams == huge && xz_size(huge, uncap) == 92 * huge,
+              "multi-stream xz scales past 2^33 without Index limit");
+        // Single-stream Index beyond 16 GiB is still refused.
+        EncodingPlan wrapped{0, huge, 12 * huge + huge, 0, huge, huge, 0};
         bool refused = false;
         try {
             xz_size(huge, wrapped);
         } catch (const Error &e) {
             refused = e.key == "size_overflow";
         }
-        check(refused, "xz Index beyond 16 GiB is refused");
+        check(refused, "single-stream xz Index beyond 16 GiB is refused");
         auto vast = 1ull << 61;
         auto vast_size = xz_size(vast, plan_xz(vast, vast * 1.5, 0, false, false));
         check(vast_size > vast / 2 * 3 - 4096 && vast_size < vast / 2 * 3 + 4096,
@@ -191,7 +217,22 @@ int main() {
         check(doc_plan.source_size != doc_plan.stream_size && callbacks &&
                   last_done == doc_plan.stream_size && last_total == doc_plan.stream_size,
               "Office progress finishes at decoded part bytes, not document file bytes");
-        check(json_escape("a\n\"\\") == "a\\u000a\\\"\\\\", "JSON escaping");
+        // Data-adaptive single-block adversarial encoders
+        Bytes text_rep;
+        for (int k = 0; k < 4000; ++k) {
+            const char *s = "Evihcra anti-LZ77 single-block test\n";
+            text_rep.insert(text_rep.end(), s, s + 36);
+        }
+        auto al77 = encode_deflate_anti_lz77(text_rep);
+        auto ahuf = encode_deflate_anti_huffman(text_rep);
+        auto lz77 = encode_lzma_anti_lz77(text_rep);
+        check(al77.size() > text_rep.size(), "Fixed-Huffman Anti-LZ77 expands past 100%");
+        check(ahuf.size() > text_rep.size() * 18 / 10, "Adaptive Anti-Huffman exceeds 180% in 1 block");
+        check(lz77.size() > 13 && lz77[0] == 216, "LZMA Anti-LZ77 emits valid .lzma header");
+        auto br = encode_brotli_reverse(text_rep);
+        check(br.size() > text_rep.size() * 58 / 10, "Reverse-Brotli exceeds 580% in 1 meta-block");
+        check(encode_brotli_reverse({}).size() == 1, "Empty Brotli stream is 1 byte");
+                check(json_escape("a\n\"\\") == "a\\u000a\\\"\\\\", "JSON escaping");
         std::cout << "Core invariants passed\n";
         return 0;
     } catch (const std::exception &e) {

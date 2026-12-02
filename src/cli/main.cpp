@@ -1,3 +1,4 @@
+// Modified in AntiZip (2026, azwosile) — derivative of Henglie/Evihcra (Apache-2.0).
 #include "evihcra/core.hpp"
 #include "evihcra/cli.hpp"
 #include "evihcra/version.hpp"
@@ -62,10 +63,15 @@ std::string infer(const fs::path &p) {
     auto s = utf8(p);
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    for (auto suffix : {"tar.zlib", "tar.gz", "tar.xz", "zip", "7z", "zlib", "xz", "gz", "docx", "xlsx", "pptx"}) {
+    for (auto suffix : {"tar.zlib", "tar.gz", "tar.xz", "tar.bz2", "tbz2", "tar.br", "zip", "7z", "zlib", "xz", "gz", "bz2", "lzma", "br", "docx", "xlsx", "pptx"}) {
         std::string ext = "." + std::string(suffix);
-        if (s.size() >= ext.size() && s.compare(s.size() - ext.size(), ext.size(), ext) == 0)
-            return std::string(suffix) == "gz" ? "gzip" : suffix;
+        if (s.size() >= ext.size() && s.compare(s.size() - ext.size(), ext.size(), ext) == 0) {
+            if (std::string(suffix) == "gz")
+                return "gzip";
+            if (std::string(suffix) == "tbz2")
+                return "tar.bz2";
+            return suffix;
+        }
     }
     throw Error("format", utf8(p));
 }
@@ -144,8 +150,8 @@ int run(const std::vector<std::string> &args) {
             return 0;
         }
         if (args[1] == "formats") {
-            std::cout << "{\"create\":[\"zip\",\"7z\",\"gzip\",\"zlib\",\"xz\",\"tar.gz\",\"tar."
-                          "xz\",\"tar.zlib\"],\"repack\":[\"docx\",\"xlsx\",\"pptx\"],\"encryption\":{\"zip\":[\"aes256\",\"zipcrypto\"],"
+            std::cout << "{\"create\":[\"zip\",\"7z\",\"gzip\",\"zlib\",\"xz\",\"bz2\",\"lzma\",\"tar.gz\",\"tar."
+                          "xz\",\"tar.zlib\",\"tar.bz2\",\"br\",\"tar.br\"],\"codecs\":[\"deflate\",\"lzma2\",\"bzip2\",\"anti-lz77\",\"anti-huffman\",\"lzma-anti-lz77\",\"brotli\"],\"repack\":[\"docx\",\"xlsx\",\"pptx\"],\"encryption\":{\"zip\":[\"aes256\",\"zipcrypto\"],"
                          "\"7z\":[\"aes256\"]},\"zip64\":true,\"research\":[\"rar\"]}\n";
             return 0;
         }

@@ -1,3 +1,4 @@
+// Modified in AntiZip (2026, azwosile) — derivative of Henglie/Evihcra (Apache-2.0).
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -50,8 +51,14 @@ struct EncodingPlan {
     std::uint64_t lower_blocks = 0; // leading blocks use width-1, still all nonempty
     // DEFLATE: trailing blocks carry the widest dynamic header (width 15 only).
     // LZMA2: leading one-byte chunks are LZMA-coded instead of stored.
+    // BZIP2: leading one-byte blocks use the 6-table optimal zig-zag template.
     std::uint64_t fat_blocks = 0;
     std::uint64_t xz_blocks = 1; // xz only; more than one switches the check to SHA-256
+    // Leading standalone 1-byte streams/members:
+    // - XZ: 112-byte 4-filter (3x BCJ + LZMA2) SHA-256 streams (no 16 GiB Index cap)
+    // - GZIP: 308-byte RFC 1952 concatenated members (10 B hdr + 290 B fat DEFLATE + 8 B trailer)
+    // - BZIP2: concatenated 1-byte BZIP2 streams (5,192 B/B)
+    std::uint64_t extra_streams = 0;
 };
 struct Plan {
     std::vector<Member> members;
@@ -77,15 +84,28 @@ std::uint32_t adler32(const Bytes &);
 // wide=false keeps to the 0.1.1 templates (no fat headers, no LZMA-coded chunks).
 EncodingPlan plan_deflate(std::uint64_t, double desired_bytes, std::uint64_t cap, bool maximize,
                           bool pure, bool wide = true);
+EncodingPlan plan_gzip(std::uint64_t, double desired_bytes, std::uint64_t cap, bool maximize,
+                       bool pure, bool wide = true);
+std::uint64_t gzip_size(std::uint64_t, const EncodingPlan &);
 EncodingPlan plan_lzma2(std::uint64_t, double desired_bytes, std::uint64_t cap, bool maximize,
                         bool pure, bool wide = true);
 // desired_bytes and xz_size() cover the whole .xz file, not only LZMA2 data.
 EncodingPlan plan_xz(std::uint64_t, double desired_bytes, std::uint64_t cap, bool maximize,
                      bool pure);
 std::uint64_t xz_size(std::uint64_t, const EncodingPlan &);
+EncodingPlan plan_bzip2(std::uint64_t, double desired_bytes, std::uint64_t cap, bool maximize,
+                        bool pure, bool allow_multi_stream = false);
+std::uint64_t bzip2_size(std::uint64_t, const EncodingPlan &);
 Bytes encode_deflate(const Bytes &, const EncodingPlan &, const Control & = {});
+Bytes encode_gzip(const Bytes &, const EncodingPlan &, const Control & = {});
 Bytes encode_lzma2(const Bytes &, const EncodingPlan &, const Control & = {});
 Bytes encode_xz(const Bytes &, const EncodingPlan &, const Control & = {});
+Bytes encode_bzip2(const Bytes &, const EncodingPlan &, const Control & = {});
+// Data-adaptive, single-block (non-equal-length) adversarial encoders:
+Bytes encode_deflate_anti_lz77(const Bytes &, const Control & = {});
+Bytes encode_deflate_anti_huffman(const Bytes &, const Control & = {});
+Bytes encode_lzma_anti_lz77(const Bytes &, const Control & = {});
+Bytes encode_brotli_reverse(const Bytes &, const Control & = {});
 std::string text(const std::string &key, const std::string &language = "zh");
 const std::vector<std::string> &languages();
 bool supported_language(const std::string &);

@@ -1,3 +1,20 @@
+AntiZip (反熵包) — Derivative Work of Evihcra / 不压缩包
+Modified by azwosile (2026) under the Apache License, Version 2.0.
+Upstream project: https://github.com/Henglie/Evihcra (Copyright 2026 Henglie / EternalBlaze)
+
+Summary of modifications in AntiZip:
+- include/evihcra/core.hpp, src/core/stream.hpp, src/core/codec.cpp,
+  src/core/archive.cpp, src/cli/main.cpp, tests/core_tests.cpp:
+  Added all-6-active BZIP2 anti-compression (bz2/tar.bz2/zip Method 12/7z),
+  pure single-filter multi-stream XZ (9,200%, no 16 GiB Index cap),
+  RFC 1952 multi-member GZIP (30,800%), single-meta-block Reverse-Brotli
+  (br/tar.br, ~588%), single-block Fixed-Huffman Anti-LZ77, single-block
+  data-adaptive Anti-Huffman, and single-block LZMA Anti-LZ77 (.lzma).
+
+================================================================================
+Original Upstream NOTICE (preserved verbatim):
+================================================================================
+
 Evihcra / 不压缩包
 Copyright 2026 Henglie / EternalBlaze
 Project-authored code is licensed under Apache-2.0. See LICENSE.
